@@ -4,6 +4,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <signal.h>
+#include <time.h>
 #include <unistd.h>
 #include <poll.h>
 #include <sys/types.h>
@@ -57,10 +58,13 @@ int main(void) {
     fflush(stdout);
 
     struct pollfd fds[MAX_CLIENTS + 1];
+    int client_ids[MAX_CLIENTS + 1];
     fds[0].fd = server_fd;
     fds[0].events = POLLIN;
     fds[0].revents = 0;
+    client_ids[0] = 0;
     int nfds = 1;
+    int next_client_id = 0;
 
     while (!stop_server) {
         int ready = poll(fds, (nfds_t)nfds, -1);
@@ -72,10 +76,13 @@ int main(void) {
             break;
         }
 
-        // 1. Обрабатываем данные или отключение от уже подключённых клиентов
+        // 1. Обрабатываем данные или отключение от подключённых клиентов
         int i = 1;
         while (i < nfds) {
             if (fds[i].revents & (POLLIN | POLLHUP | POLLERR)) {
+                struct timespec t_start, t_end;
+                clock_gettime(CLOCK_MONOTONIC, &t_start);
+
                 char buf[256];
                 ssize_t n = read(fds[i].fd, buf, sizeof(buf));
                 if (n > 0) {
@@ -90,10 +97,26 @@ int main(void) {
                         }
                         out += w;
                     }
+                    if (buf[n - 1] != '\n') {
+                        write(STDOUT_FILENO, "\n", 1);
+                    }
+
+                    clock_gettime(CLOCK_MONOTONIC, &t_end);
+
+                    if (client_ids[i] == 1) {
+                        printf("[Client #1] Characters printed: %ld\n", (long)n);
+                        fflush(stdout);
+                    } else if (client_ids[i] == 2) {
+                        long long ns = (long long)(t_end.tv_sec - t_start.tv_sec) * 1000000000LL +
+                                       (long long)(t_end.tv_nsec - t_start.tv_nsec);
+                        printf("[Client #2] Processing time: %.3f ms (%lld ns)\n",
+                               (double)ns / 1000000.0, ns);
+                        fflush(stdout);
+                    }
                 } else {
-                    // Клиент закрыл соединение (n == 0) или произошла ошибка
                     close(fds[i].fd);
                     fds[i] = fds[nfds - 1];
+                    client_ids[i] = client_ids[nfds - 1];
                     nfds--;
                     continue;
                 }
@@ -101,7 +124,7 @@ int main(void) {
             i++;
         }
 
-        // 2. Принимаем новое подключение, если оно есть
+        // 2. Принимаем новое подключение
         if (fds[0].revents & POLLIN) {
             int client_fd = accept(server_fd, NULL, NULL);
             if (client_fd != -1) {
@@ -109,6 +132,7 @@ int main(void) {
                     fds[nfds].fd = client_fd;
                     fds[nfds].events = POLLIN;
                     fds[nfds].revents = 0;
+                    client_ids[nfds] = ++next_client_id;
                     nfds++;
                 } else {
                     close(client_fd);
